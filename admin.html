@@ -514,7 +514,16 @@ function stepResults() {
   const body = el('div', {},
     el('p', { className: 'kv' }, 'Participación: ',
       el('b', { textContent: `${voted} de ${S.voters.length}` })),
-    tables);
+    tables,
+    // Se pueden bajar en cualquier momento, no solo al cerrar.
+    el('div', {},
+      el('a', { className: 'btn', href: '/api/admin/quorum.csv',
+        textContent: 'Descargar participación (CSV)' }),
+      el('a', { className: 'btn', href: '/api/admin/resultados.csv',
+        textContent: 'Descargar recuento (CSV)' })),
+    el('p', { className: 'hint', textContent: st === 'open'
+      ? 'Las dos tablas reflejan el momento en que las descargas. Descargarlas no afecta a la votación ni a los enlaces de nadie.'
+      : 'Las mismas dos tablas que van adjuntas en el acta.' }));
 
   if (st === 'open') {
     body.append(note('Solo tú ves este conteo. Los votantes lo verán cuando cierres la votación.', 'warn'));

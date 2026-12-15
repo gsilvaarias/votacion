@@ -249,6 +249,34 @@ const csvVal = (v) => (/[",\n;]/.test(String(v)) ? `"${String(v).replace(/"/g, '
 const csvDoc = (filas) => '﻿' + filas.map((f) => f.map(csvVal).join(',')).join('\r\n');
 const b64 = (s) => Buffer.from(s, 'utf8').toString('base64');
 
+/** Tabla de participación: quién votó y quién no. */
+async function quorumCsv() {
+  const { rows: voters } = await pool.query(
+    `select name, email, voted, invited_at is not null as invited
+     from voters order by voted desc, name, email`);
+  return csvDoc([
+    ['nombre', 'correo', 'voto', 'invitado'],
+    ...voters.map((v) => [v.name, v.email, v.voted ? 'sí' : 'no', v.invited ? 'sí' : 'no']),
+  ]);
+}
+
+/** Tabla de recuento por pregunta. */
+async function resultadosCsv() {
+  const questions = await tally();
+  return csvDoc([
+    ['pregunta', 'opcion', 'votos', 'porcentaje'],
+    ...questions.flatMap((q) => {
+      const marcas = q.results.reduce((a, r) => a + r.votes, 0);
+      const base = q.pick > 1 ? q.ballots : marcas;
+      return q.results.map((r) => [q.title, r.label, r.votes,
+        (base ? Math.round(r.votes * 1000 / base) / 10 : 0) + '%']);
+    }),
+  ]);
+}
+
+/** Fecha AAAA-MM-DD en la zona horaria del acta, para los nombres de archivo. */
+const diaHoy = () => new Date().toLocaleDateString('en-CA', { timeZone: ZONA });
+
 /** Envía al organizador el acta de participación, con los CSV adjuntos. */
 async function sendQuorum() {
   const s = await getSettings();
@@ -259,27 +287,15 @@ async function sendQuorum() {
   }
   const el = await getElection();
   const { rows: voters } = await pool.query(
-    `select name, email, voted, invited_at is not null as invited
-     from voters order by voted desc, name, email`);
+    'select voted from voters');
   const questions = await tally();
   const votaron = voters.filter((v) => v.voted).length;
   const pct = voters.length ? Math.round(votaron * 1000 / voters.length) / 10 : 0;
   const ahora = new Date();
-  const dia = ahora.toLocaleDateString('en-CA', { timeZone: ZONA }); // AAAA-MM-DD
+  const dia = diaHoy();
 
-  const quorum = csvDoc([
-    ['nombre', 'correo', 'voto', 'invitado'],
-    ...voters.map((v) => [v.name, v.email, v.voted ? 'sí' : 'no', v.invited ? 'sí' : 'no']),
-  ]);
-  const resultados = csvDoc([
-    ['pregunta', 'opcion', 'votos', 'porcentaje'],
-    ...questions.flatMap((q) => {
-      const marcas = q.results.reduce((a, r) => a + r.votes, 0);
-      const base = q.pick > 1 ? q.ballots : marcas;
-      return q.results.map((r) => [q.title, r.label, r.votes,
-        (base ? Math.round(r.votes * 1000 / base) / 10 : 0) + '%']);
-    }),
-  ]);
+  const quorum = await quorumCsv();
+  const resultados = await resultadosCsv();
 
   const filas = questions.map((q) => {
     const lista = q.results.map((r) => `${esc(r.label)}: ${r.votes}`).join(' · ');
@@ -858,6 +874,26 @@ app.post('/api/admin/invite', auth, async (req, res) => {
 });
 
 // Plan B si el correo no funciona: descargar los enlaces y repartirlos a mano.
+// Las dos tablas se pueden bajar en cualquier momento, también con la
+// votación abierta, para hacer seguimiento del quórum.
+const mandaCsv = (res, nombre, texto) => res
+  .set('Content-Disposition', `attachment; filename="${nombre}"`)
+  .type('text/csv; charset=utf-8').send(texto);
+
+app.get('/api/admin/quorum.csv', auth, async (_req, res) => {
+  const el = await getElection();
+  if (el.status === 'draft')
+    return res.status(409).type('text').send('Todavía no hay votación configurada.');
+  mandaCsv(res, `quorum-${diaHoy()}.csv`, await quorumCsv());
+});
+
+app.get('/api/admin/resultados.csv', auth, async (_req, res) => {
+  const el = await getElection();
+  if (el.status === 'draft')
+    return res.status(409).type('text').send('Todavía no hay votación configurada.');
+  mandaCsv(res, `resultados-${diaHoy()}.csv`, await resultadosCsv());
+});
+
 app.get('/api/admin/links.csv', auth, async (_req, res) => {
   const el = await getElection();
   if (el.status !== 'open') return res.status(409).type('text').send('Abre la votación primero.');
